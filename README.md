@@ -1,8 +1,53 @@
-# AI-anime-assistant
-AI Anime Assistant is a Python-based virtual assistant that interacts through VTube Studio, responding to voice commands with speech and character animations.
-The AI Anime Assistant project combines voice recognition, artificial intelligence, and virtual animation to create an interactive assistant. By using speech commands, users can control both their computer and the anime model (Saara) in VTube Studio. The assistant performs tasks like opening applications, searching the web, and triggering animations while providing voice feedback. This project enhances user interaction by blending AI with a fun, animated assistant, making daily tasks more engaging and efficient.
-The AI Anime Assistant is a project that combines artificial intelligence and virtual animation to create a unique and interactive user experience. We have developed an AI system using Python, and this code is connected to a custom anime character model created in VTube Studio. The anime character, named Saara, acts as the face of the assistant.
+# Saara Anime Assistant
 
-When a user gives a command, such as asking to open an application or search something on Google, Saara recognizes the request, processes it, and performs the task. The assistant not only completes the requested action but also provides a response through the animated model, making the interaction more engaging and lifelike.
+A Windows voice or text assistant that can open apps and websites and trigger VTube Studio hotkeys.
 
-This project is an innovative blend of technology and creativity, where the AI system handles user commands, and the anime model brings those responses to life in a fun and visually appealing way. It demonstrates how AI can be combined with virtual characters to make everyday tasks more exciting and user-friendly.
+## Setup
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+## Run
+
+Text mode, without microphone or VTube Studio:
+
+```powershell
+python saara.py --text --no-speech --no-vtube
+```
+
+Run one command:
+
+```powershell
+python saara.py --command "open google" --no-speech --no-vtube
+python saara.py --command "the time" --no-speech --no-vtube
+```
+
+Voice mode with VTube Studio:
+
+```powershell
+python saara.py
+```
+
+Start VTube Studio first and enable its Public API on `ws://localhost:8001`. The first connection requests an authentication token; approve it in VTube Studio. The token is saved locally and ignored by Git.
+
+Available voice or text commands include `hello`, `how are you`, `who are you`, `the time`, `the date`, `open google`, `open youtube`, `open notepad`, `open paint`, `open calculator`, `close notepad`, `close paint`, `close browser`, `smile`, `wink`, `help`, and `exit`.
+
+## TypeScript character creator
+
+`characterCreator.ts` exports typed mode presets, `createCharacter(gender, mode)`, three `SAMPLE_CHARACTERS`, and `renderCharacterCard(character)`. Miku mode adds gender-specific styling, accessories, and a teal/cyan palette:
+
+```typescript
+import { createCharacter, mountCharacterCreator, renderCharacterCard } from "./characterCreator";
+
+const character = createCharacter("non-binary", "miku");
+document.body.insertAdjacentHTML("beforeend", renderCharacterCard(character));
+
+// Mounts a checkbox that switches modes and regenerates all three cards.
+mountCharacterCreator(document.querySelector("#creator")!);
+```
+
+The character creator is a standalone module and does not require the Python assistant dependencies. Add modes by extending `Mode` and registering another `ModePreset` in `MODE_PRESETS`.

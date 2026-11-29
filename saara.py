@@ -1,299 +1,347 @@
-import os
-import threading
-import webbrowser
-import pyautogui
-import pyttsx3
-import speech_recognition as sr
+import argparse
 import datetime
-import pywhatkit as wk
-import wikipedia
 import json
-import websocket
+import os
+import subprocess
+import sys
+import threading
 import time
+import webbrowser
+
+try:
+    import pyttsx3
+except ImportError:
+    pyttsx3 = None
+
+try:
+    import speech_recognition as sr
+except ImportError:
+    sr = None
+
+try:
+    import websocket
+except ImportError:
+    websocket = None
+
 
 VTUBE_STUDIO_API_URL = "ws://localhost:8001"
 AUTH_TOKEN_FILE = "vtube_auth_token.txt"
 AUTH_TOKEN = None
-ws_ready = False
-listening_mode = False
+
 hotkey_map = {}
-engine = pyttsx3.init("sapi5")
-voices = engine.getProperty("voices")
-female_voice_index = 1
-engine.setProperty("voice", voices[female_voice_index].id)
-engine.setProperty("rate", 150)
+voice_engine = None
+speech_lock = threading.Lock()
 
-def save_auth_token(token):
-    with open(AUTH_TOKEN_FILE, "w") as file:
-        file.write(token)
 
-def load_auth_token():
-    if os.path.exists(AUTH_TOKEN_FILE):
-        with open(AUTH_TOKEN_FILE, "r") as file:
-            return file.read().strip()
+class Saara:
+    def __init__(self, text_mode=False, speech_enabled=True, vtube_enabled=True):
+        self.text_mode = text_mode
+        self.speech_enabled = speech_enabled
+        self.vtube_enabled = vtube_enabled
+        self.ws_ready = False
+        self.ws = None
 
-def send_message_to_vtube_studio(ws, hotkey_id):
-    if not AUTH_TOKEN:
-        print("Authentication is required to send messages to VTube Studio.")
-        return
-    payload = {
-        "apiName": "VTubeStudioPublicAPI",
-        "apiVersion": "1.0",
-        "messageType": "HotkeyTriggerRequest",
-        "requestID": f"trigger_{hotkey_id}",
-        "authenticationToken": AUTH_TOKEN,
-        "data": {
-            "hotkeyID": hotkey_id,
-        },
-    }
-    print(f"Triggering hotkey: {hotkey_id}")
-    ws.send(json.dumps(payload))
+        if vtube_enabled and websocket:
+            self.start_vtube()
 
-def get_hotkeys(ws):
-    if AUTH_TOKEN is None:
-        print("Authentication required. Please authenticate first.")
-        return
-    payload = {
-        "apiName": "VTubeStudioPublicAPI",
-        "apiVersion": "1.0",
-        "messageType": "HotkeysInCurrentModelRequest",
-        "requestID": "get_hotkeys",
-        "authenticationToken": AUTH_TOKEN,
-    }
-    print("Requesting hotkeys for the current model...")
-    ws.send(json.dumps(payload))
+    def start_vtube(self):
+        self.ws = websocket.WebSocketApp(
+            VTUBE_STUDIO_API_URL,
+            on_open=self.on_vtube_open,
+            on_message=self.on_vtube_message,
+            on_error=lambda _ws, error: print(f"VTube Studio error: {error}"),
+            on_close=lambda _ws, code, message: print(
+                f"VTube Studio closed (code={code}, message={message})"
+            ),
+        )
+        threading.Thread(target=self.ws.run_forever, daemon=True).start()
 
-def speak(audio):
-    global listening_mode
-    print(f"Speaking: {audio}")
-    if listening_mode:
-        print("Currently listening, skipping speak action.")
-        return
-    engine.say(audio)
-    engine.runAndWait()
+    def load_auth_token(self):
+        if os.path.exists(AUTH_TOKEN_FILE):
+            with open(AUTH_TOKEN_FILE, "r", encoding="utf-8") as file:
+                return file.read().strip()
+        return None
 
-def authenticate(ws):
-    global AUTH_TOKEN
-    AUTH_TOKEN = load_auth_token()
-    if AUTH_TOKEN:
-        print(f"Using saved authentication token: {AUTH_TOKEN}")
-        auth_request = {
+    def save_auth_token(self, token):
+        with open(AUTH_TOKEN_FILE, "w", encoding="utf-8") as file:
+            file.write(token)
+
+    def on_vtube_open(self, ws):
+        global AUTH_TOKEN
+        AUTH_TOKEN = self.load_auth_token()
+        if AUTH_TOKEN:
+            request = self.vtube_request(
+                "AuthenticationRequest",
+                "complete_auth",
+                {
+                    "pluginName": "Saara Integration",
+                    "pluginDeveloper": "Saara",
+                    "authenticationToken": AUTH_TOKEN,
+                },
+            )
+        else:
+            request = self.vtube_request(
+                "AuthenticationTokenRequest",
+                "saara_auth",
+                {
+                    "pluginName": "Saara Integration",
+                    "pluginDeveloper": "Saara",
+                },
+            )
+        ws.send(json.dumps(request))
+
+    def vtube_request(self, message_type, request_id, data):
+        return {
             "apiName": "VTubeStudioPublicAPI",
             "apiVersion": "1.0",
-            "messageType": "AuthenticationRequest",
-            "requestID": "complete_auth",
-            "data": {
-                "pluginName": "Saara Integration",
-                "pluginDeveloper": "Abdul Rahman",
-                "authenticationToken": AUTH_TOKEN,
-            },
+            "messageType": message_type,
+            "requestID": request_id,
+            "data": data,
         }
-        ws.send(json.dumps(auth_request))
-    else:
-        print("Requesting new authentication token.")
-        auth_request = {
-            "apiName": "VTubeStudioPublicAPI",
-            "apiVersion": "1.0",
-            "messageType": "AuthenticationTokenRequest",
-            "requestID": "saara_auth",
-            "data": {
-                "pluginName": "Saara Integration",
-                "pluginDeveloper": "Abdul Rahman",
-            },
-        }
-        ws.send(json.dumps(auth_request))
 
-def trigger_expression(ws, hotkey_id):
-    if not hotkey_id:
-        print("No valid hotkey ID provided.")
-        return
-    payload = {
-        "apiName": "VTubeStudioPublicAPI",
-        "apiVersion": "1.0",
-        "messageType": "HotkeyTriggerRequest",
-        "requestID": f"trigger_{hotkey_id}",
-        "authenticationToken": AUTH_TOKEN,
-        "data": {
-            "hotkeyID": hotkey_id,
-        },
-    }
-    print(f"Triggering hotkey: {hotkey_id}")
-    ws.send(json.dumps(payload))
+    def on_vtube_message(self, ws, raw_message):
+        global AUTH_TOKEN, hotkey_map
+        try:
+            response = json.loads(raw_message)
+        except json.JSONDecodeError:
+            print("Received an invalid VTube Studio response.")
+            return
 
-def on_message(ws, message):
-    global hotkey_map, AUTH_TOKEN, ws_ready
-    response = json.loads(message)
-    print(f"Received WebSocket message: {response}")
-    if response.get("messageType") == "HotkeysInCurrentModelResponse":
-        hotkeys = response["data"].get("availableHotkeys", [])
-        if hotkeys:
-            hotkey_map = {hk["name"].lower(): hk["hotkeyID"] for hk in hotkeys}
-            print("Available Hotkeys:")
-            for hk in hotkeys:
-                print(f"Name: {hk['name']}, ID: {hk['hotkeyID']}")
+        data = response.get("data", {})
+        if "authenticationToken" in data:
+            AUTH_TOKEN = data["authenticationToken"]
+            self.save_auth_token(AUTH_TOKEN)
+            self.on_vtube_open(ws)
+            print("VTube Studio authentication token saved.")
+            return
+
+        if response.get("messageType") == "AuthenticationResponse":
+            if data.get("authenticated"):
+                self.ws_ready = True
+                print("Connected to VTube Studio.")
+                self.request_hotkeys()
+            else:
+                print("VTube Studio authentication was rejected.")
+        elif response.get("messageType") == "HotkeysInCurrentModelResponse":
+            available = data.get("availableHotkeys", [])
+            hotkey_map = {
+                item["name"].lower(): item["hotkeyID"]
+                for item in available
+                if item.get("name") and item.get("hotkeyID")
+            }
+        elif response.get("messageType") == "APIError":
+            print(f"VTube Studio API error: {data.get('message', 'Unknown error')}")
+
+    def request_hotkeys(self):
+        if self.ws_ready and AUTH_TOKEN and self.ws:
+            request = self.vtube_request(
+                "HotkeysInCurrentModelRequest",
+                "get_hotkeys",
+                {},
+            )
+            request["authenticationToken"] = AUTH_TOKEN
+            self.ws.send(json.dumps(request))
+
+    def trigger_hotkey(self, hotkey_id):
+        if not self.ws_ready or not AUTH_TOKEN or not self.ws:
+            print("VTube Studio is not ready.")
+            return False
+        request = self.vtube_request(
+            "HotkeyTriggerRequest",
+            f"trigger_{hotkey_id}",
+            {"hotkeyID": hotkey_id},
+        )
+        request["authenticationToken"] = AUTH_TOKEN
+        self.ws.send(json.dumps(request))
+        return True
+
+    def speak(self, text):
+        print(f"Saara: {text}")
+        if self.text_mode or not self.speech_enabled or pyttsx3 is None:
+            return
+
+        global voice_engine
+        with speech_lock:
+            if voice_engine is None:
+                voice_engine = pyttsx3.init("sapi5")
+                voices = voice_engine.getProperty("voices")
+                if voices:
+                    female_candidates = [
+                        index for index, voice in enumerate(voices)
+                        if "female" in (voice.name or "").lower()
+                    ]
+                    voice_engine.setProperty(
+                        "voice",
+                        voices[female_candidates[0] if female_candidates else 0].id,
+                    )
+                voice_engine.setProperty("rate", 150)
+            voice_engine.say(text)
+            voice_engine.runAndWait()
+
+    def listen(self):
+        if sr is None:
+            print("Speech recognition is unavailable. Install SpeechRecognition.")
+            return None
+        recognizer = sr.Recognizer()
+        try:
+            with sr.Microphone() as source:
+                recognizer.adjust_for_ambient_noise(source, duration=1)
+                print("Listening...")
+                audio = recognizer.listen(source, timeout=5, phrase_time_limit=8)
+            return recognizer.recognize_google(audio, language="en-US").lower()
+        except sr.WaitTimeoutError:
+            print("No speech detected.")
+        except sr.UnknownValueError:
+            print("I could not understand that.")
+        except sr.RequestError as error:
+            print(f"Speech recognition service error: {error}")
+        except OSError as error:
+            print(f"Microphone error: {error}")
+        return None
+
+    def process_command(self, query):
+        query = " ".join(query.lower().strip().split())
+        if not query:
+            return True
+
+        if query in {"exit", "quit", "stop", "goodbye"}:
+            self.speak("Goodbye.")
+            return False
+
+        if "hello" in query:
+            self.speak("Hello! How can I help?")
+        elif "how are you" in query:
+            self.speak("I am doing great. How are you?")
+        elif "who are you" in query:
+            self.speak("I am Saara, your personal anime assistant.")
+        elif "who created you" in query:
+            self.speak("I was created by my developer.")
+        elif "time" in query:
+            current_time = datetime.datetime.now().strftime("%H:%M")
+            self.speak(f"The time is {current_time}.")
+        elif "date" in query:
+            current_date = datetime.datetime.now().strftime("%A, %B %d, %Y")
+            self.speak(f"Today is {current_date}.")
+        elif "smile" in query:
+            hotkey_id = hotkey_map.get("smile")
+            self.trigger_hotkey(hotkey_id) if hotkey_id else print(
+                "No VTube Studio hotkey named Smile is available."
+            )
+            self.speak("Smile!")
+        elif "wink" in query:
+            hotkey_id = hotkey_map.get("wink")
+            self.trigger_hotkey(hotkey_id) if hotkey_id else print(
+                "No VTube Studio hotkey named Wink is available."
+            )
+            self.speak("Wink!")
+        elif "open youtube" in query:
+            search = query.replace("open youtube", "").replace("search", "").strip()
+            if search:
+                webbrowser.open(
+                    "https://www.youtube.com/results?search_query="
+                    + search.replace(" ", "+")
+                )
+            else:
+                webbrowser.open("https://www.youtube.com")
+            self.speak("Opening YouTube.")
+        elif "open google" in query or "search google" in query:
+            search = (
+                query.replace("open google", "")
+                .replace("search google", "")
+                .replace("for", "")
+                .strip()
+            )
+            webbrowser.open(
+                "https://www.google.com/search?q="
+                + search.replace(" ", "+")
+                if search
+                else "https://www.google.com"
+            )
+            self.speak("Opening Google.")
+        elif "open notepad" in query:
+            subprocess.Popen(["notepad.exe"])
+            self.speak("Opening Notepad.")
+        elif "close notepad" in query:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "notepad.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.speak("Closing Notepad.")
+        elif "open paint" in query:
+            subprocess.Popen(["mspaint.exe"])
+            self.speak("Opening Paint.")
+        elif "close paint" in query:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "mspaint.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.speak("Closing Paint.")
+        elif "open calculator" in query:
+            subprocess.Popen(["calc.exe"])
+            self.speak("Opening Calculator.")
+        elif "close browser" in query:
+            for browser in ("msedge.exe", "chrome.exe", "firefox.exe"):
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", browser],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            self.speak("Closing the browser.")
+        elif "help" in query:
+            self.speak(
+                "Try hello, open Google, open YouTube, open Notepad, "
+                "open Paint, open Calculator, smile, wink, the time, or the date."
+            )
         else:
-            print("No hotkeys found for the current model.")
-    elif "authenticationToken" in response.get("data", {}):
-        AUTH_TOKEN = response["data"]["authenticationToken"]
-        save_auth_token(AUTH_TOKEN)
-        print("Authentication token received and saved.")
-        authenticate(ws)
-    elif response.get("messageType") == "AuthenticationResponse":
-        if response["data"].get("authenticated"):
-            print("Successfully authenticated with VTube Studio!")
-            ws_ready = True
-        else:
-            print("Authentication failed. Please check your setup.")
-    elif response.get("messageType") == "APIError":
-        error_id = response["data"].get("errorID")
-        error_message = response["data"].get("message", "Unknown error")
-        print(f"API Error {error_id}: {error_message}")
+            self.speak("I do not recognize that command. Say help for options.")
+        return True
 
-def on_open(ws):
-    print("WebSocket connected...")
-    authenticate(ws)
+    def run(self):
+        self.speak("Hello, I am Saara. How can I help you?")
+        if self.text_mode:
+            print("Text mode. Type 'help' or 'exit'.")
+            while True:
+                try:
+                    query = input("You: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    break
+                if not self.process_command(query):
+                    break
+            return
 
-def on_error(ws, error):
-    print(f"WebSocket error: {error}")
+        if sr is None:
+            print("PyAudio/SpeechRecognition is unavailable. Restart with --text.")
+            return
+        while True:
+            query = self.listen()
+            if query and not self.process_command(query):
+                break
 
-def on_close(ws, close_status_code, close_msg):
-    print("WebSocket closed. Reconnecting...")
 
-def wishMe():
-    global ws_ready
-    while not ws_ready:
-        print("Waiting for WebSocket to be ready...")
-        time.sleep(0.5)
-    hour = int(datetime.datetime.now().hour)
-    if hour >= 0 and hour < 12:
-        speak("Good Morning,sir")
-    elif hour >= 12 and hour < 18:
-        speak("Good Afternoon,sir")
+def parse_args():
+    parser = argparse.ArgumentParser(description="Saara anime desktop assistant")
+    parser.add_argument("--text", action="store_true", help="Use text input instead of a microphone")
+    parser.add_argument("--no-speech", action="store_true", help="Disable spoken responses")
+    parser.add_argument("--no-vtube", action="store_true", help="Disable VTube Studio")
+    parser.add_argument("--command", help="Run one text command and exit")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    assistant = Saara(
+        text_mode=args.text or bool(args.command),
+        speech_enabled=not args.no_speech,
+        vtube_enabled=not args.no_vtube,
+    )
+    if args.command:
+        assistant.process_command(args.command)
     else:
-        speak("Good Evening,sir")
-    speak("I am your saara. Please tell me how may I help you")
+        assistant.run()
 
-def listen_for_commands(ws):
-    global listening_mode
-    while True:
-        listening_mode = True
-        query = takeCommand()
-        listening_mode = False
-        if query and query != "None":
-            process_command(query, ws)
-
-def takeCommand():
-    r = sr.Recognizer()
-    try:
-        with sr.Microphone() as source:
-            r.adjust_for_ambient_noise(source, duration=1)
-            print("Listening...")
-            audio = r.listen(source, timeout=5)
-        print("Recognizing...")
-        query = r.recognize_google(audio, language="en-in")
-        print(f"User said: {query}")
-        return query
-    except sr.UnknownValueError:
-        print("Speech Recognition could not understand audio.")
-    except sr.RequestError as e:
-        print(f"Speech Recognition service error: {e}")
-    except Exception as e:
-        print(f"An error occurred during recognition: {e}")
-    return "None"
-
-def process_command(query, ws=None):
-    query = query.lower()
-    print(f"Processing command: {query}")
-    if "hello sara" in query:
-        speak("Yes, sir. How can I help you?")
-    elif "how are you" in query:
-        speak("I am fine . what about you")
-    elif "smile" in query:
-        trigger_expression(ws, "90d8df9dde3f4a3c96053ec8f39ee58f")
-        speak("smile")
-    elif "wink" in query:
-        trigger_expression(ws, "15258419e127472db911d2676f7d4f31")
-        speak("wink")
-    elif "trigger animation 3" in query:
-        trigger_expression(ws, "4a15ee5d9afa47138eb68cb34e0bc9da")
-        speak("Animation 3 triggered.")
-    elif "who are you" in query:
-        speak("I am Saara, your personal assistant.")
-    elif "who created you" in query:
-        speak("I am created by Abdul rahman.")
-    elif "what is" in query:
-        speak("Searching Wikipedia...")
-        query = query.replace("what is", "")
-        result = wikipedia.summary(query, sentences=1)
-        speak("According to Wikipedia")
-        print(result)
-        speak(result)
-    elif "wikipedia" in query:
-        speak("Searching from Wikipedia...")
-        result = wikipedia.summary(query, sentences=1)
-        speak("According to Wikipedia")
-        print(result)
-        speak(result)
-        send_message_to_vtube_studio(ws, result)
-    elif "sara open google" in query:
-        speak("Opening Google")
-        speak("what should i search")
-        qrry = takeCommand().lower()
-        webbrowser.open(f"{qrry}")
-        result = wikipedia.summary(qrry,sentences=1)
-        speak(result)
-    elif "sara open youtube" in query:
-        speak("What would you like to watch?")
-        qrry = takeCommand().lower()
-        wk.playonyt(f"{qrry}")
-    elif "search on youtube" in query:
-        query=query.replace("search on youtube","")
-        webbrowser.open(f"www.youtube.com/results?search_query={query}")
-    elif "close browser" in query:
-        os.system("taskkill /f /im msedge.exe")
-        speak("browser has been closed.")
-    elif "close chrome " in query:
-        os.system("taskkill /f /im chrome.exe")
-        speak("chrome has been closed.")
-    elif "open paint" in query:
-        npath = "C:\\Users\\sam\\OneDrive\\Desktop\\Paint.lnk"
-        os.startfile(npath)
-    elif "close paint" in query:
-        os.system("taskkill /f /im mspaint.exe")
-        speak("Paint has been closed.")
-    elif "sara type something" in query:
-        query = query.replace("sara type something", "").strip()
-        pyautogui.typewrite(query, interval=0.1)
-    elif "sara open notepad" in query:
-        npath ="C:\\Windows\\notepad.exe"
-        os.startfile(npath)
-    elif "close notepad" in query:
-        os.system("taskkill/f /im notepad.exe")
-        speak("notepad has been closed.")
-    elif "play wild robot" in query:
-        npath = "C:\\Users\sam\Videos\\the.wild.robot.mkv"
-        os.startfile(npath)
-    elif "close the video" in query:
-        os.system("taskkill /f /im AnyDVD.exe")
-    elif "sara what is the time" in query:
-        strtime = datetime.datetime.now().strftime("%H:%M:%S")
-        speak(f"sir, the time is {strtime}")
-    else:
-        speak("Command not recognized. Please try again.")
-        send_message_to_vtube_studio(ws, "Command not recognized. Please try again.")
 
 if __name__ == "__main__":
-    ws = websocket.WebSocketApp(
-        VTUBE_STUDIO_API_URL,
-        on_open=on_open,
-        on_message=on_message,
-        on_error=on_error,
-        on_close=on_close
-    )
-    ws_thread = threading.Thread(target=ws.run_forever)
-    ws_thread.daemon = True
-    ws_thread.start()
-    wishMe()
-    time.sleep(2)
-    get_hotkeys(ws)
-    listen_for_commands(ws)
+    main()
